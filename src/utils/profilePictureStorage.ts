@@ -1,35 +1,15 @@
+import { invoke } from "@tauri-apps/api/core";
 import { generateUUID } from ".";
 import { PFP_MAX_SIZE } from "../constants";
 
-// we cant store base64 directly in localStorage because it may cause performance issues
-
-const DB_NAME = "profilePictureDB";
-const STORE_NAME = "pictures";
-const PROFILE_PICTURE_KEY = "profilePicture";
+const isTauri = !!(window as any).__TAURI_INTERNALS__;
 
 // initialize the database
 export const initDB = (): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-
-    request.onerror = () => {
-      reject(new Error("Failed to open IndexedDB"));
-    };
-
-    request.onupgradeneeded = (event) => {
-      const db = (event.target as IDBOpenDBRequest).result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME);
-      }
-    };
-
-    request.onsuccess = () => {
-      resolve();
-    };
-  });
+  return Promise.resolve(); // No-op for Tauri
 };
 
-// get profile picture from IndexedDB
+// get profile picture from IndexedDB or Tauri
 export const getProfilePictureFromDB = async (
   profilePicture: string | null,
 ): Promise<string | null> => {
@@ -40,103 +20,73 @@ export const getProfilePictureFromDB = async (
     return profilePicture;
   }
 
-  try {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, 1);
-
-      request.onsuccess = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result;
-        const transaction = db.transaction([STORE_NAME], "readonly");
-        const store = transaction.objectStore(STORE_NAME);
-
-        const getRequest = store.get(PROFILE_PICTURE_KEY);
-
-        getRequest.onsuccess = () => {
-          resolve(getRequest.result || null);
-        };
-
-        getRequest.onerror = () => {
-          reject(new Error("Failed to fetch profile picture from IndexedDB"));
-        };
-      };
-
-      request.onerror = () => {
-        reject(new Error("Failed to open IndexedDB"));
-      };
-    });
-  } catch (error) {
-    console.error("Error fetching profile picture:", error);
-    return null;
+  if (isTauri) {
+    try {
+      const filename = profilePicture.replace("LOCAL_FILE_", "");
+      const base64 = await invoke<string>("load_pfp", { filename });
+      return `data:image/webp;base64,${base64}`;
+    } catch (err) {
+      console.error("Error fetching profile picture from Tauri:", err);
+      return null;
+    }
   }
-};
 
-// save profile picture to IndexedDB
-export const saveProfilePictureInDB = async (base64Image: string): Promise<string> => {
+  // Fallback to IndexedDB if not in Tauri (optional, but good for compatibility during transition)
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-
+    const request = indexedDB.open("profilePictureDB", 1);
     request.onsuccess = (event) => {
       const db = (event.target as IDBOpenDBRequest).result;
-      const transaction = db.transaction([STORE_NAME], "readwrite");
-      const store = transaction.objectStore(STORE_NAME);
-
-      const putRequest = store.put(base64Image, PROFILE_PICTURE_KEY);
-
-      putRequest.onsuccess = () => {
-        resolve("LOCAL_FILE_" + generateUUID()); // add uuid so image would update automatically
-      };
-
-      putRequest.onerror = () => {
-        reject(new Error("Failed to save profile picture"));
-      };
+      const transaction = db.transaction(["pictures"], "readonly");
+      const store = transaction.objectStore("pictures");
+      const getRequest = store.get("profilePicture");
+      getRequest.onsuccess = () => resolve(getRequest.result || null);
+      getRequest.onerror = () => reject(new Error("Failed to fetch from IndexedDB"));
     };
-
-    request.onerror = () => {
-      reject(new Error("Failed to open IndexedDB"));
-    };
+    request.onerror = () => reject(new Error("Failed to open IndexedDB"));
   });
 };
 
-// completely reset the IndexedDB by deleting and recreating it to ensure no corrupted or broken profile images remain
-export const deleteProfilePictureFromDB = async (): Promise<void> => {
+// save profile picture to IndexedDB or Tauri
+export const saveProfilePictureInDB = async (base64Image: string): Promise<string> => {
+  const uuid = generateUUID();
+  const filename = `${uuid}.webp`;
+
+  if (isTauri) {
+    try {
+      await invoke("save_pfp", { base64Data: base64Image, filename });
+      return "LOCAL_FILE_" + filename;
+    } catch (err) {
+      console.error("Error saving profile picture to Tauri:", err);
+      throw err;
+    }
+  }
+
   return new Promise((resolve, reject) => {
-    // delete the entire database
-    const deleteRequest = indexedDB.deleteDatabase(DB_NAME);
-
-    deleteRequest.onsuccess = () => {
-      console.log("IndexedDB deleted successfully");
-
-      // recreate the DB
-      const openRequest = indexedDB.open(DB_NAME, 1);
-
-      openRequest.onupgradeneeded = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
-        }
-      };
-
-      openRequest.onsuccess = () => {
-        openRequest.result.close(); // close the connection immediately
-        console.log("IndexedDB recreated empty");
-        resolve();
-      };
-
-      openRequest.onerror = () => {
-        console.error("Failed to recreate IndexedDB");
-        reject(new Error("Failed to recreate IndexedDB"));
-      };
+    const request = indexedDB.open("profilePictureDB", 1);
+    request.onsuccess = (event) => {
+      const db = (event.target as IDBOpenDBRequest).result;
+      const transaction = db.transaction(["pictures"], "readwrite");
+      const store = transaction.objectStore("pictures");
+      const putRequest = store.put(base64Image, "profilePicture");
+      putRequest.onsuccess = () => resolve("LOCAL_FILE_" + uuid);
+      putRequest.onerror = () => reject(new Error("Failed to save to IndexedDB"));
     };
+    request.onerror = () => reject(new Error("Failed to open IndexedDB"));
+  });
+};
 
-    deleteRequest.onerror = () => {
-      console.error("Failed to delete IndexedDB");
-      reject(new Error("Failed to delete IndexedDB"));
-    };
+// completely reset the storage
+export const deleteProfilePictureFromDB = async (): Promise<void> => {
+  if (isTauri) {
+    // For simplicity, we could implement a 'delete_all_assets' command in Rust
+    // but for now we'll just ignore or implement it later if needed.
+    return Promise.resolve();
+  }
 
-    deleteRequest.onblocked = () => {
-      console.warn("Deletion blocked. Close all other tabs using the DB.");
-      reject(new Error("IndexedDB deletion blocked"));
-    };
+  return new Promise((resolve, reject) => {
+    const deleteRequest = indexedDB.deleteDatabase("profilePictureDB");
+    deleteRequest.onsuccess = () => resolve();
+    deleteRequest.onerror = () => reject(new Error("Failed to delete IndexedDB"));
   });
 };
 

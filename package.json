@@ -27,6 +27,9 @@
     "preview": "vite preview",
     "preview:host": "vite preview --host",
     "prepare": "husky",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
     "rm:build": "rimraf dist dev-dist",
     "rm:cache": "rimraf .cache dev-dist",
     "rm:node_modules": "rimraf node_modules",
@@ -56,6 +59,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.25.0",
+    "@tauri-apps/api": "^2.10.1",
+    "@tauri-apps/cli": "^2.10.0",
     "@types/dom-chromium-ai": "^0.0.9",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",

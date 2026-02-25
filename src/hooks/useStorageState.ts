@@ -1,36 +1,53 @@
 import { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 type StorageType = "localStorage" | "sessionStorage";
 
-/**
- * A custom React hook that returns a stateful value and a function to update it, and persists the value in storage.
- * @param {any} defaultValue - The default value for the state.
- * @param {string} key - The key under which the value will be stored.
- * @param {StorageType} storageType - The type of storage to use ("localStorage" or "sessionStorage").
- * @returns {[any, Function]} A tuple containing the current state value and a function to update it.
- * @example const [count, setCount] = useStorageState(1, "count", "localStorage");
- */
+const isTauri = !!(window as any).__TAURI_INTERNALS__;
+
 export function useStorageState<T>(
   defaultValue: T,
   key: string,
   storageType: StorageType = "localStorage",
 ): [T, React.Dispatch<React.SetStateAction<T>>] {
-  const storage = window[storageType];
-
-  // Initialize state with the stored value or the default value
   const [value, setValue] = useState<T>(() => {
+    if (typeof window === "undefined") return defaultValue;
+
+    const storage = window[storageType];
     const storedValue = storage.getItem(key);
     return storedValue !== null && storedValue !== undefined && storedValue !== "undefined"
       ? JSON.parse(storedValue)
       : defaultValue;
   });
 
+  // Load from Tauri if applicable (only for the main user data)
+  useEffect(() => {
+    if (isTauri && key === "user" && storageType === "localStorage") {
+      const loadData = async () => {
+        try {
+          const stored = await invoke<string>("load_data");
+          if (stored) {
+            setValue(JSON.parse(stored));
+          }
+        } catch (err) {
+          console.error("Failed to load data from Tauri:", err);
+        }
+      };
+      loadData();
+    }
+  }, [key, storageType]);
+
   // Update storage whenever the key or value changes
   useEffect(() => {
+    const storage = window[storageType];
     storage.setItem(key, JSON.stringify(value));
-  }, [key, value, storage]);
 
-  // This allows to synchronize localStorage between tabs in real time
+    if (isTauri && key === "user" && storageType === "localStorage") {
+      invoke("save_data", { data: JSON.stringify(value) }).catch((err) =>
+        console.error("Failed to save data to Tauri:", err),
+      );
+    }
+  }, [key, value, storageType]);
 
   // Listen for storage events and update state if the key matches
   useEffect(() => {
@@ -47,6 +64,5 @@ export function useStorageState<T>(
     };
   }, [key]);
 
-  // Return the state value and update function
   return [value, setValue];
 }
